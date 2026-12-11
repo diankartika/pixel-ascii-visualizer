@@ -1,36 +1,42 @@
 # Ekspor music video ke MP4 (1:1)
 
-Script `export-video.js` merender music video di folder `mv/` frame demi frame, meng-crop jadi persegi 1:1, lalu menggabungkannya dengan lagumu menjadi file MP4. Hasilnya cocok untuk Instagram dan TikTok.
+Script ini merender music video di `mv/` frame demi frame, meng-crop jadi persegi 1:1, lalu menggabungkannya dengan lagumu menjadi MP4. Hasilnya cocok untuk Instagram dan TikTok.
 
-Script ini **tidak mengubah file lain** di repo. Ia hanya membaca kode di `mv/`, jadi kalau adegannya kamu ubah, hasil ekspornya ikut berubah.
+Kodenya meng-`import` adegan yang sama persis dengan versi browser (`mv/src/timeline.ts`), jadi apa pun yang kamu ubah di adegan otomatis ikut ke video.
 
-## 1. Pasang Node.js dan ffmpeg (sekali saja)
+| File | Isi |
+|---|---|
+| `export-video.ts` | Program utama: baca argumen, decode lagu, render, kirim ke ffmpeg |
+| `analyser.ts` | Analisis audio yang meniru AnalyserNode browser (FFT) |
+| `crop.ts` | ✏️ Posisi crop 1:1 per adegan (`CROP_X`) |
 
-Di Mac, lewat [Homebrew](https://brew.sh):
+## 1. Persiapan (sekali saja)
 
 ```bash
-brew install node ffmpeg
+brew install node ffmpeg   # Node minimal v22.18
+npm install                # dari folder utama repo
 ```
-
-Cek dengan `node --version` (minimal v18) dan `ffmpeg -version`.
 
 ## 2. Ekspor
 
-Jalankan dari folder utama repo (`pixel-music-visualizer`):
+Dari folder utama repo:
 
 ```bash
-node export/export-video.js ~/Music/lagu-ku.mp3 music-video.mp4
+npm run export -- export/Music/unfold.mp3 music-video.mp4
 ```
 
-Hasilnya `music-video.mp4`, ukuran 1080×1080, 30 fps, dengan lagu. Lama prosesnya kira-kira sepanjang lagu atau lebih cepat. Progresnya tampil di Terminal.
+atau langsung:
+
+```bash
+node export/export-video.ts export/Music/unfold.mp3 music-video.mp4
+```
+
+Hasilnya MP4 1080×1080, 30 fps, dengan lagu.
 
 ### Tes potongan pendek dulu
 
-Sebelum ekspor penuh, coba potongan pendek untuk mengecek framing dan sinkronisasi:
-
 ```bash
-# 10 detik mulai dari 01:36 (adegan koi)
-node export/export-video.js ~/Music/lagu-ku.mp3 tes.mp4 --start 96 --duration 10
+npm run export -- export/Music/unfold.mp3 tes.mp4 --start 96 --duration 10
 ```
 
 ### Opsi
@@ -41,21 +47,8 @@ node export/export-video.js ~/Music/lagu-ku.mp3 tes.mp4 --start 96 --duration 10
 | `--fps` | `30` | Frame per detik (`24`, `30`, `60`) |
 | `--start` | `0` | Mulai dari detik ke- |
 | `--duration` | sampai lagu habis | Lama ekspor (detik) |
-| `--crop` | `auto` | `auto` = posisi crop mengikuti adegan, `center` = selalu di tengah |
+| `--crop` | `auto` | `auto` = mengikuti adegan, `center` = selalu di tengah |
 
 ## Mengatur posisi crop
 
-Kanvas aslinya 192×108 (16:9). Untuk 1:1, script mengambil potongan 108×108. Posisi kirinya per adegan diatur di `CROP_X` dalam `export-video.js`:
-
-```js
-const CROP_X = {
-  intro: 42, closeup: 50, walk: 38, toLight: 40, river: 52, drink: 26, koi: 46,
-  ride: 38, log: 43, logViz: 43, rideNight: 38, converge: 42, mbox: 46, outro: 46,
-};
-```
-
-`0` = paling kiri, `84` = paling kanan, `42` = tengah. Saat ganti adegan, posisi crop bergeser halus selama 1,2 detik.
-
-## Kenapa tidak direkam dari browser?
-
-Merekam layar sambil diputar sering menghasilkan frame yang tersendat. Script ini merender setiap frame tepat pada waktunya, jadi hasilnya mulus dan selalu sinkron dengan lagu. Gambarnya juga diperbesar tanpa blur (nearest neighbor), jadi pixel-nya tetap tajam.
+Di `crop.ts`, `CROP_X` mengatur posisi kiri potongan 108×108 untuk setiap `id` adegan: `0` = paling kiri, `42` = tengah, `84` = paling kanan. Saat ganti adegan, posisinya bergeser halus selama 1,2 detik.

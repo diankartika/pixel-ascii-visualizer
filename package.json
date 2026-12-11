@@ -1,0 +1,18 @@
+{
+  "name": "pixel-music-visualizer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --open /mv/",
+    "typecheck": "tsc",
+    "export": "node export/export-video.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.0",
+    "vite": "^7.0.0"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

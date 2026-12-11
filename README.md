@@ -80,11 +80,24 @@ Princess, kupu-kupu, daun, dan jamur semuanya dibuat lewat kode (tanpa file gamb
 
 Pencahayaannya memakai *light pass*: tiap piksel dihitung jaraknya ke semua sumber cahaya, lalu cahayanya dibuat bertingkat dengan dithering supaya tetap terasa pixel art.
 
-## Music video (`mv/`)
+## Music video (`mv/`, TypeScript)
 
 ![Storyboard](docs/mv-storyboard.png)
 
-Buka `mv/index.html`, klik **📁 Pilih lagu**, lalu **▶ Play**. Visual mengikuti waktu lagu (`audio.currentTime`), dan bar di bawah kanvas bisa diklik untuk loncat ke adegan mana pun.
+Music video ditulis dengan TypeScript dan dijalankan lewat [Vite](https://vite.dev).
+
+```bash
+npm install      # sekali saja
+npm run dev      # buka preview di browser (otomatis ke /mv/)
+```
+
+Di halaman itu klik **📁 Pilih lagu**, lalu **▶ Play**. Visual mengikuti waktu lagu, dan bar di bawah kanvas bisa diklik untuk loncat ke adegan mana pun. Setiap kali file disimpan, preview langsung diperbarui.
+
+| Perintah | Fungsi |
+|---|---|
+| `npm run dev` | Preview live di browser |
+| `npm run typecheck` | Cek tipe seluruh kode |
+| `npm run export -- <lagu.mp3> <hasil.mp4>` | Ekspor video 1:1 (lihat [`export/README.md`](export/README.md)) |
 
 | Waktu | Adegan |
 |---|---|
@@ -105,13 +118,7 @@ Buka `mv/index.html`, klik **📁 Pilih lagu**, lalu **▶ Play**. Visual mengik
 
 ### Struktur kode
 
-| File | Isi |
-|---|---|
-| `mv/audio.js` | Audio, demo musik, analisis frekuensi & beat, jam lagu |
-| `mv/engine.js` | Kanvas 192×108, dithering, pencahayaan, transisi, partikel |
-| `mv/characters.js` | Princess, rusa, kupu-kupu, koi, not musik |
-| `mv/scenes.js` | Semua adegan |
-| `mv/timeline.js` | **Pembagian waktu** (ubah di sini) + UI |
+Setiap komponen (mesin gambar, audio, tiap karakter, tiap adegan) ada di file sendiri di `mv/src/`. Peta lengkapnya, plus panduan "mau mengubah apa, buka file mana", ada di [`mv/README.md`](mv/README.md).
 
 ### Konsistensi ukuran pixel
 

@@ -1,0 +1,21 @@
+/* Tampilan halaman (tombol, kanvas, bar timeline) */
+body { margin: 0; background: #050806; color: #dfe; font-family: monospace;
+       display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px; }
+.ctrl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
+button, label.btn { background: #12201a; color: #dfe; border: 1px solid #2c4a3a; padding: 8px 14px;
+         font-family: inherit; font-size: 14px; cursor: pointer; }
+button:hover, label.btn:hover { background: #1c3328; }
+#playBtn { background: #4a3a14; border-color: #b8923a; font-weight: bold; min-width: 110px; }
+#file { display: none; }
+#status, #time { color: #8aa898; font-size: 12px; }
+canvas { width: min(960px, 95vw); aspect-ratio: 16 / 9; height: auto;
+         image-rendering: pixelated; border: 2px solid #1a2a22; }
+canvas:fullscreen { width: 100%; height: 100%; object-fit: contain; background: #000; border: 0; }
+#bar { position: relative; width: min(960px, 95vw); height: 26px; background: #0d1712;
+       border: 1px solid #2c4a3a; cursor: pointer; }
+.seg { position: absolute; top: 0; height: 100%; box-sizing: border-box; border-right: 1px solid #2c4a3a;
+       font-size: 10px; color: #9ab8a8; display: flex; align-items: center; justify-content: center;
+       overflow: hidden; white-space: nowrap; }
+.seg:hover { background: #1c3328; }
+#head { position: absolute; top: -3px; width: 2px; height: 32px; background: #ffd34e; pointer-events: none; }
+.hint { color: #5a7a6a; font-size: 11px; }
