@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Pixel Painting Music Visualizer</title>
+<style>
+  body { margin: 0; background: #07070c; color: #cfe; font-family: monospace;
+         display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; }
+  .ctrl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  button, label.btn { background: #1c1c2e; color: #dde; border: 1px solid #3a3a5a; padding: 8px 14px;
+           font-family: inherit; font-size: 14px; cursor: pointer; }
+  button:hover, label.btn:hover { background: #2a2a44; }
+  #playBtn { background: #1d4d3a; border-color: #3a8; font-weight: bold; min-width: 110px; }
+  #file { display: none; }
+  #status { color: #889; font-size: 12px; }
+  /* Kanvas asli hanya 160x90 piksel, diperbesar oleh CSS.
+     image-rendering: pixelated menjaga tiap piksel tetap kotak tajam. */
+  canvas { width: min(960px, 95vw); aspect-ratio: 16 / 9; height: auto;
+           image-rendering: pixelated; border: 2px solid #222; }
+  canvas:fullscreen { width: 100%; height: 100%; object-fit: contain; background: #000; border: 0; }
+</style>
+</head>
+<body>
+<div class="ctrl">
+  <button id="playBtn">▶ Play</button>
+  <label class="btn" for="file">📁 Pilih lagu</label>
+  <input type="file" id="file" accept="audio/*">
+  <button id="themeBtn">Tema: Malam</button>
+  <button id="fsBtn">⛶ Layar penuh</button>
+</div>
+<div id="status">Sumber: demo beat bawaan. Tekan ▶ Play, atau pilih file lagu sendiri.</div>
+<canvas id="cv" width="160" height="90"></canvas>
+<audio id="audio"></audio>
+
+<script>
+// =====================================================================
+//  KANVAS & ALAT GAMBAR PIXEL
+// =====================================================================
+const W = 160, H = 90, HZ = 60;          // lebar, tinggi, garis cakrawala
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const img = ctx.createImageData(W, H);
+const P = img.data;                       // buffer RGBA yang kita tulis langsung
+
+// Matriks Bayer 4x4 untuk "dithering": cara khas pixel art membuat gradasi
+// dan transparansi hanya dengan pola titik, tanpa warna campuran.
+const BAYER = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]].map(r => r.map(v => (v + 0.5) / 16));
+
+function put(x, y, c) {
+  x |= 0; y |= 0;
+  if (x < 0 || y < 0 || x >= W || y >= H) return;
+  const i = (y * W + x) << 2;
+  P[i] = c[0]; P[i + 1] = c[1]; P[i + 2] = c[2]; P[i + 3] = 255;
+}
+// Piksel "semi transparan" versi pixel art: digambar atau tidak, tergantung pola Bayer
+function dput(x, y, c, a) {
+  x = Math.round(x); y = Math.round(y);
+  if (x < 0 || y < 0 || x >= W || y >= H) return;
+  if (a > BAYER[y & 3][x & 3]) put(x, y, c);
+}
+// Angka acak yang tetap (deterministik) per koordinat
+function hash(x, y, z = 0) {
+  let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+function rng(seed) {
+  return () => {
+    seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const hex = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+
+// =====================================================================
+//  PALET WARNA (dua tema)
+// =====================================================================
+const THEMES = {
+  malam: {
+    name: 'Malam',
+    sky: ['#070920', '#141542', '#2c2466', '#5a3477', '#8a4a7e'].map(hex),
+    star: hex('#fff6d8'), moon: hex('#f3efd2'), crater: hex('#cfc9a8'), halo: hex('#9fb4ff'),
+    aur: [hex('#3cffb0'), hex('#46c8ff')],
+    far: hex('#2a2152'), rim: hex('#4f3f80'),
+    bld: [hex('#100c22'), hex('#181331')], win: hex('#ffd27a'),
+    water: hex('#0e1238'), fly: hex('#c8ff7a'),
+  },
+  senja: {
+    name: 'Senja',
+    sky: ['#2a1747', '#6b2a6b', '#c44569', '#f08a5d', '#ffd08a'].map(hex),
+    star: hex('#ffe9d0'), sunTop: hex('#fff2a8'), sunBot: hex('#ff6a4a'), halo: hex('#ffb070'),
+    cloud: hex('#ff9fb0'),
+    far: hex('#7a2f63'), rim: hex('#b0507a'),
+    bld: [hex('#2a0f2e'), hex('#3a1640')], win: hex('#ffe6a0'),
+    water: hex('#3a1440'), fly: hex('#ffe08a'),
+  },
+};
+let theme = THEMES.malam;
+
+// =====================================================================
+//  OBJEK PEMANDANGAN (dibuat sekali, posisinya tetap)
+// =====================================================================
+const R = rng(7);
+const STARS = Array.from({ length: 70 }, () => ({
+  x: Math.floor(R() * W), y: Math.floor(R() * (HZ - 22)),
+  band: Math.floor(R() * 32), ph: R() * 6.28,
+}));
+const BUILD = [];
+for (let x = 0; x < W;) {
+  const w = 4 + Math.floor(R() * 7);
+  if (R() < 0.15) { x += w; continue; }                 // celah antar gedung
+  // gedung di tengah dibuat rendah supaya matahari/pantulannya terlihat
+  const h = (x > 60 && x < 98) ? 3 + Math.floor(R() * 5) : 8 + Math.floor(R() * R() * 22);
+  BUILD.push({ x, w, h, band: Math.floor((x / W) * 24) + 2, ant: R() < 0.25, c: BUILD.length % 2 });
+  x += w + (R() < 0.3 ? 1 : 0);
+}
+const CLOUDS = [
+  { y: 12, x: 10, w: 46, s: 1.2 }, { y: 22, x: 95, w: 56, s: 0.8 },
+  { y: 6, x: 70, w: 30, s: 1.6 }, { y: 30, x: 30, w: 40, s: 0.6 },
+];
+const parts = [];
+
+// =====================================================================
+//  AUDIO: Web Audio API + demo beat bawaan
+// =====================================================================
+const audio = document.getElementById('audio');
+const playBtn = document.getElementById('playBtn');
+const statusEl = document.getElementById('status');
+let actx, analyser, demoBus, noiseBuf;
+let freq = new Uint8Array(1024), wave = new Uint8Array(2048).fill(128);
+let source = 'demo', playing = false;
+
+function ensureCtx() {
+  if (actx) return;
+  actx = new AudioContext();
+  analyser = actx.createAnalyser();
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0.8;
+  analyser.connect(actx.destination);
+  freq = new Uint8Array(analyser.frequencyBinCount);
+  wave = new Uint8Array(analyser.fftSize);
+  actx.createMediaElementSource(audio).connect(analyser);
+  demoBus = actx.createGain();
+  demoBus.gain.value = 0.6;
+  demoBus.connect(analyser);
+  noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
+  const d = noiseBuf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+
+playBtn.onclick = async () => {
+  ensureCtx();
+  await actx.resume();
+  playing ? pause() : play();
+};
+function play() {
+  if (source === 'file') audio.play(); else startDemo();
+  playing = true; playBtn.textContent = '⏸ Pause';
+}
+function pause() {
+  if (source === 'file') audio.pause(); else stopDemo();
+  playing = false; playBtn.textContent = '▶ Play';
+}
+audio.onended = () => { playing = false; playBtn.textContent = '▶ Play'; };
+
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (playing) pause();
+  source = 'file';
+  audio.src = URL.createObjectURL(f);
+  statusEl.textContent = 'Sumber: ' + f.name + '. Tekan ▶ Play.';
+};
+document.getElementById('themeBtn').onclick = e => {
+  theme = theme === THEMES.malam ? THEMES.senja : THEMES.malam;
+  e.target.textContent = 'Tema: ' + theme.name;
+};
+document.getElementById('fsBtn').onclick = () => cv.requestFullscreen && cv.requestFullscreen();
+
+// --- Demo beat (disintesis, tanpa file) ---
+const BPM = 118, STEP = 60 / BPM / 4;
+const BASS = [36,36,0,36, 0,36,39,0, 41,41,0,41, 0,39,36,0];
+const ARP = [60,63,67,70,72,70,67,63];
+const SHIFT = [0, 0, -4, -2];
+let demoTimer = null, nextTime = 0, step = 0;
+const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+function startDemo() { nextTime = actx.currentTime + 0.05; demoTimer = setInterval(sched, 25); }
+function stopDemo() { clearInterval(demoTimer); demoTimer = null; }
+function sched() {
+  while (nextTime < actx.currentTime + 0.12) {
+    playStep(step, nextTime); nextTime += STEP; step = (step + 1) % 64;
+  }
+}
+function playStep(s, t) {
+  const i = s % 16, sh = SHIFT[Math.floor(s / 16)];
+  if (i % 4 === 0) kick(t);
+  if (i === 4 || i === 12) noise(t, 0.18, 0.5, 'bandpass', 1800);
+  if (i % 2 === 0) noise(t, 0.05, i % 4 === 2 ? 0.3 : 0.12, 'highpass', 7000);
+  if (BASS[i]) synth('sawtooth', mtof(BASS[i] + sh), t, 0.35, 0.25, 500);
+  synth('square', mtof(ARP[i % 8] + sh + 12), t, 0.05, 0.12, 3000);
+}
+function env(g, t, peak, dec) {
+  g.gain.setValueAtTime(peak, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dec);
+}
+function kick(t) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.frequency.setValueAtTime(150, t);
+  o.frequency.exponentialRampToValueAtTime(40, t + 0.15);
+  env(g, t, 1, 0.35);
+  o.connect(g).connect(demoBus); o.start(t); o.stop(t + 0.4);
+}
+function noise(t, dec, peak, type, f) {
+  const s = actx.createBufferSource(), fl = actx.createBiquadFilter(), g = actx.createGain();
+  s.buffer = noiseBuf; fl.type = type; fl.frequency.value = f;
+  env(g, t, peak, dec);
+  s.connect(fl).connect(g).connect(demoBus); s.start(t); s.stop(t + dec + 0.05);
+}
+function synth(type, f, t, peak, dec, cutoff) {
+  const o = actx.createOscillator(), fl = actx.createBiquadFilter(), g = actx.createGain();
+  o.type = type; o.frequency.value = f; fl.type = 'lowpass'; fl.frequency.value = cutoff;
+  env(g, t, peak, dec);
+  o.connect(fl).connect(g).connect(demoBus); o.start(t); o.stop(t + dec + 0.05);
+}
+
+// =====================================================================
+//  ANALISIS: pita frekuensi, bass/mid/treble, deteksi beat
+// =====================================================================
+function bands(n) {
+  const N = freq.length, out = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(Math.pow(N, i / n));
+    const b = Math.max(a + 1, Math.floor(Math.pow(N, (i + 1) / n)));
+    let s = 0;
+    for (let k = a; k < b; k++) s += freq[k];
+    out[i] = Math.min(1, (s / (b - a)) / 255 * (1 + 0.6 * i / n));
+  }
+  return out;
+}
+const sm = { bands: new Array(32).fill(0), bass: 0, mid: 0, treble: 0 };
+const avg = (a, i0, i1) => { let s = 0; for (let i = i0; i < i1; i++) s += a[i]; return s / (i1 - i0); };
+function updateSmooth(b) {
+  for (let i = 0; i < 32; i++) sm.bands[i] += (b[i] - sm.bands[i]) * 0.3;
+  sm.bass += (avg(b, 0, 8) - sm.bass) * 0.3;
+  sm.mid += (avg(b, 8, 22) - sm.mid) * 0.2;
+  sm.treble += (avg(b, 22, 32) - sm.treble) * 0.3;
+}
+let bassAvg = 0, beat = 0;
+function detectBeat() {
+  let bass = 0;
+  for (let k = 1; k < 10; k++) bass += freq[k];
+  bass /= 9 * 255;
+  bassAvg = bassAvg * 0.95 + bass * 0.05;
+  let hit = false;
+  if (bass > bassAvg * 1.3 && bass > 0.3 && beat < 0.2) { beat = 1; hit = true; }
+  beat *= 0.9;
+  return hit;
+}
+
+// =====================================================================
+//  LAPISAN LUKISAN (digambar dari belakang ke depan)
+// =====================================================================
+let t = 0, frame = 0;
+
+// Langit: gradasi bertingkat dengan dithering, berkedip terang saat beat
+function drawSky() {
+  const st = theme.sky, n = st.length - 1;
+  for (let y = 0; y < HZ; y++) {
+    const f = Math.min(n - 1e-6, y / (HZ - 1) * n), i = f | 0, fr = f - i;
+    for (let x = 0; x < W; x++) put(x, y, fr > BAYER[y & 3][x & 3] ? st[i + 1] : st[i]);
+  }
+  if (beat > 0.05) {
+    const add = beat * 28;
+    for (let i = 0; i < HZ * W * 4; i += 4) { P[i] += add; P[i + 1] += add * 0.7; P[i + 2] += add; }
+  }
+}
+
+// Bintang: berkelip pelan, makin terang saat pita frekuensinya keras
+function drawStars() {
+  const dusk = theme === THEMES.senja;
+  for (const s of STARS) {
+    if (dusk && s.y > 22) continue;
+    let b = 0.35 + 0.25 * Math.sin(t * 1.7 + s.ph) + sm.bands[s.band] * 1.4;
+    if (dusk) b *= 0.6;
+    if (b > 0.45) {
+      put(s.x, s.y, theme.star);
+      if (b > 1.0) {
+        dput(s.x - 1, s.y, theme.star, 0.6); dput(s.x + 1, s.y, theme.star, 0.6);
+        dput(s.x, s.y - 1, theme.star, 0.6); dput(s.x, s.y + 1, theme.star, 0.6);
+      }
+    } else if (b > 0.3) dput(s.x, s.y, theme.star, 0.5);
+  }
+}
+
+// Bulan: halo membesar mengikuti bass
+function drawMoon() {
+  const cx = 124, cy = 18, r = 7, R2 = r + 4 + sm.bass * 12;
+  for (let y = Math.floor(cy - R2); y <= cy + R2; y++)
+    for (let x = Math.floor(cx - R2); x <= cx + R2; x++) {
+      const d = Math.hypot(x - cx, y - cy);
+      if (d <= r) put(x, y, hash(x >> 1, y >> 1, 3) < 0.18 ? theme.crater : theme.moon);
+      else if (d < R2) dput(x, y, theme.halo, (1 - (d - r) / (R2 - r)) * 0.55);
+    }
+}
+
+// Aurora: tinggi dan terangnya mengikuti frekuensi tengah (vokal, melodi)
+function drawAurora() {
+  const [c1, c2] = theme.aur, strength = 0.25 + sm.mid * 1.2;
+  for (let x = 0; x < W; x++) {
+    const cy = 16 + Math.sin(x * 0.045 + t * 0.5) * 5 + Math.sin(x * 0.13 - t * 0.8) * 2;
+    const h = 3 + (sm.mid * 18 + 2) * (0.6 + 0.4 * Math.sin(x * 0.07 + t * 1.3));
+    for (let k = 0; k < h; k++) {
+      const u = k / h;
+      dput(x, cy - k, u < 0.4 ? c1 : c2, (1 - u) * strength * 0.8);
+    }
+  }
+}
+
+// Matahari bergaris (gaya synthwave): ukuran & halo berdenyut dengan bass
+function drawSun() {
+  const cx = 80, cy = HZ - 14, r = 14 + sm.bass * 2, R2 = r + 5 + sm.bass * 14;
+  for (let y = Math.floor(cy - R2); y < HZ; y++)
+    for (let x = Math.floor(cx - R2); x <= cx + R2; x++) {
+      const d = Math.hypot(x - cx, y - cy);
+      if (d <= r) {
+        const u = (y - (cy - r)) / (2 * r);
+        if (u > 0.5) {
+          const stripe = (((y + t * 6) % 6) + 6) % 6;
+          if (stripe < (u - 0.5) * 6 * 0.9) continue;   // celah garis, langit terlihat
+        }
+        put(x, y, u > BAYER[y & 3][x & 3] ? theme.sunBot : theme.sunTop);
+      } else if (d < R2) dput(x, y, theme.halo, (1 - (d - r) / (R2 - r)) * 0.5);
+    }
+}
+
+// Awan: hanyut pelan, makin pekat saat frekuensi tengah keras
+function drawClouds() {
+  const a0 = 0.45 + sm.mid * 0.6;
+  for (const c of CLOUDS) {
+    const ox = ((c.x + t * c.s) % (W + c.w)) - c.w / 2;
+    for (let i = 0; i < c.w; i++) {
+      const th = Math.sin(Math.PI * i / c.w) * 3;
+      for (let k = -Math.ceil(th); k <= th; k++)
+        dput(ox + i, c.y + k, theme.cloud, a0 * (1 - Math.abs(k) / (th + 1)));
+    }
+  }
+}
+
+// Pegunungan: bentuknya statis + sedikit "naik" mengikuti spektrum (equalizer tersamar)
+function drawMountains() {
+  for (let x = 0; x < W; x++) {
+    const f = x / W * 28 + 2, i = f | 0;
+    const spec = sm.bands[i] + (sm.bands[i + 1] - sm.bands[i]) * (f - i);
+    const valley = 9 * Math.exp(-(((x - 80) / 24) ** 2));   // lembah di tengah
+    const h = 13 + 6 * Math.sin(x * 0.035 + 1) + 4 * Math.sin(x * 0.09 + 2) + 2 * Math.sin(x * 0.23)
+              + spec * 10 - valley;
+    const top = Math.round(HZ - h);
+    for (let y = top; y < HZ; y++) {
+      if (y === top) put(x, y, theme.rim);
+      else if (y === top + 1) { put(x, y, theme.far); dput(x, y, theme.rim, 0.5); }
+      else put(x, y, theme.far);
+    }
+  }
+}
+
+// Kota: tiap gedung terhubung ke satu pita frekuensi; jendela menyala sesuai energinya
+function drawCity() {
+  for (const b of BUILD) {
+    const top = HZ - b.h, col = theme.bld[b.c];
+    for (let y = top; y < HZ; y++)
+      for (let x = b.x; x < b.x + b.w && x < W; x++) put(x, y, col);
+    const e = sm.bands[b.band];
+    for (let wy = top + 2; wy < HZ - 1; wy += 2)
+      for (let wx = b.x + 1; wx < b.x + b.w - 1; wx += 2) {
+        if (hash(wx, wy, 1) < e * 1.25 + 0.04) {
+          const flick = beat > 0.6 && hash(wx, wy, frame >> 2) < 0.15;
+          put(wx, wy, flick ? theme.star : theme.win);
+        }
+      }
+    if (b.ant) {
+      const ax = b.x + (b.w >> 1);
+      for (let y = top - 4; y < top; y++) put(ax, y, col);
+      if (beat > 0.4 || ((t * 1.5 + b.x) % 2) < 0.3) put(ax, top - 5, [255, 70, 70]);
+    }
+  }
+}
+
+// Danau: pantulan seluruh lukisan di atas, dibengkokkan oleh gelombang suara
+function drawWater() {
+  const wc = theme.water;
+  for (let y = HZ; y < H; y++) {
+    const d = (y - HZ) / (H - HZ);
+    const amp = 0.6 + d * 2.5 + sm.bass * 2.5;
+    const wv = (wave[Math.floor(d * (wave.length - 1))] - 128) / 128;
+    const shade = y % 2 ? 0.9 : 1;
+    for (let x = 0; x < W; x++) {
+      const off = Math.round(Math.sin(y * 0.9 + t * 2.5 + x * 0.02) * amp * 0.6 + wv * amp * 2);
+      const sx = Math.min(W - 1, Math.max(0, x + off));
+      const sy = 2 * HZ - 1 - y;
+      const i = (sy * W + sx) << 2, j = (y * W + x) << 2;
+      const m = 0.5 + d * 0.25;
+      let r = (P[i] * (1 - m) + wc[0] * m) * shade;
+      let g = (P[i + 1] * (1 - m) + wc[1] * m) * shade;
+      let bl = (P[i + 2] * (1 - m) + wc[2] * m) * shade;
+      if (hash(x >> 2, y, (t * 5) | 0) < 0.01 + sm.treble * 0.06) { r += 60; g += 60; bl += 60; } // kilau air
+      P[j] = r; P[j + 1] = g; P[j + 2] = bl; P[j + 3] = 255;
+    }
+  }
+}
+
+// Partikel: kunang-kunang muncul saat beat; bintang jatuh di tema malam
+function spawn(n) {
+  for (let i = 0; i < n; i++)
+    parts.push({ x: Math.random() * W, y: HZ - 2 - Math.random() * 10,
+                 vx: (Math.random() - 0.5) * 0.3, vy: -0.2 - Math.random() * 0.5, life: 1, c: theme.fly });
+}
+function spawnShootingStar() {
+  parts.push({ x: Math.random() * 90, y: 2 + Math.random() * 12, vx: 2.2, vy: 0.7, life: 1, c: theme.star, trail: true });
+}
+function drawParts() {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    p.x += p.vx; p.y += p.vy; p.life -= p.trail ? 0.03 : 0.012;
+    if (p.life <= 0 || p.x > W + 10) { parts.splice(i, 1); continue; }
+    if (p.trail) {
+      for (let k = 0; k < 8; k++) dput(p.x - p.vx * k * 0.6, p.y - p.vy * k * 0.6, p.c, p.life * (1 - k / 8));
+    } else {
+      p.vx += (Math.random() - 0.5) * 0.05;
+      dput(p.x, p.y, p.c, p.life);
+    }
+  }
+}
+
+// =====================================================================
+//  LOOP UTAMA
+// =====================================================================
+function render() {
+  drawSky();
+  drawStars();
+  if (theme === THEMES.malam) { drawAurora(); drawMoon(); }
+  else { drawSun(); drawClouds(); }
+  drawMountains();
+  drawCity();
+  drawWater();
+  drawParts();
+  ctx.putImageData(img, 0, 0);
+}
+function loop() {
+  t = performance.now() / 1000; frame++;
+  if (analyser) { analyser.getByteFrequencyData(freq); analyser.getByteTimeDomainData(wave); }
+  if (detectBeat()) {
+    spawn(6);
+    if (theme === THEMES.malam && Math.random() < 0.35) spawnShootingStar();
+  }
+  if (Math.random() < 0.03 && parts.length < 200) spawn(1);   // kunang-kunang santai saat sepi
+  updateSmooth(bands(32));
+  render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

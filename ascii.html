@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>ASCII / Pixel Music Visualizer</title>
+<style>
+  body { margin: 0; background: #0b0b10; color: #7fd; font-family: monospace;
+         display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; }
+  .ctrl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  button, label.btn { background: #223; color: #cfe; border: 1px solid #446; padding: 8px 14px;
+           font-family: inherit; font-size: 14px; cursor: pointer; }
+  button:hover, label.btn:hover { background: #335; }
+  #playBtn { background: #1d4d3a; border-color: #3a8; font-weight: bold; min-width: 110px; }
+  #file { display: none; }
+  #status { color: #889; font-size: 12px; }
+  #ascii { font-size: 12px; line-height: 12px; letter-spacing: 1px; white-space: pre; margin: 0;
+           transition: color 60ms; }
+  /* Canvas kecil (64x36) diperbesar 10x; pixelated membuat tiap piksel jadi kotak tajam */
+  canvas { width: 640px; height: 360px; max-width: 95vw; height: auto; aspect-ratio: 16/9;
+           image-rendering: pixelated; display: none; }
+</style>
+</head>
+<body>
+<div class="ctrl">
+  <button id="playBtn">▶ Play</button>
+  <label class="btn" for="file">📁 Pilih lagu</label>
+  <input type="file" id="file" accept="audio/*">
+  <button id="modeBtn">Mode: ASCII</button>
+</div>
+<div id="status">Sumber: demo beat bawaan. Tekan ▶ Play, atau pilih file lagu sendiri.</div>
+<pre id="ascii"></pre>
+<canvas id="cv" width="64" height="36"></canvas>
+<audio id="audio"></audio>
+
+<script>
+const COLS = 64, ROWS = 24;          // ukuran "layar" ASCII
+const RAMP = " .:-=+*#%@";           // karakter dari tipis ke tebal
+const PW = 64, PH = 36;              // resolusi pixel art
+
+const audio = document.getElementById('audio');
+const pre = document.getElementById('ascii');
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const playBtn = document.getElementById('playBtn');
+const modeBtn = document.getElementById('modeBtn');
+const statusEl = document.getElementById('status');
+
+let actx, analyser, demoBus, noiseBuf;
+let freq = new Uint8Array(1024), wave = new Uint8Array(2048).fill(128);
+let mode = 'ascii', source = 'demo', playing = false;
+let bassAvg = 0, beat = 0;
+
+// ---------- 1) Siapkan Web Audio: semua sumber suara lewat AnalyserNode ----------
+function ensureCtx() {
+  if (actx) return;
+  actx = new AudioContext();
+  analyser = actx.createAnalyser();
+  analyser.fftSize = 2048;              // 1024 bin frekuensi, tiap bin ~21 Hz
+  analyser.smoothingTimeConstant = 0.8; // gerakan lebih halus
+  analyser.connect(actx.destination);
+  freq = new Uint8Array(analyser.frequencyBinCount);
+  wave = new Uint8Array(analyser.fftSize);
+
+  actx.createMediaElementSource(audio).connect(analyser); // sumber: file lagu
+  demoBus = actx.createGain();                            // sumber: demo synth
+  demoBus.gain.value = 0.6;
+  demoBus.connect(analyser);
+
+  noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
+  const d = noiseBuf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+
+// ---------- Kontrol ----------
+playBtn.onclick = async () => {
+  ensureCtx();
+  await actx.resume();
+  playing ? pause() : play();
+};
+
+function play() {
+  if (source === 'file') audio.play(); else startDemo();
+  playing = true;
+  playBtn.textContent = '⏸ Pause';
+}
+function pause() {
+  if (source === 'file') audio.pause(); else stopDemo();
+  playing = false;
+  playBtn.textContent = '▶ Play';
+}
+audio.onended = () => { playing = false; playBtn.textContent = '▶ Play'; };
+
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (playing) pause();
+  source = 'file';
+  audio.src = URL.createObjectURL(f);
+  statusEl.textContent = 'Sumber: ' + f.name + '. Tekan ▶ Play.';
+};
+
+modeBtn.onclick = () => {
+  mode = mode === 'ascii' ? 'pixel' : 'ascii';
+  modeBtn.textContent = 'Mode: ' + mode.toUpperCase();
+  pre.style.display = mode === 'ascii' ? 'block' : 'none';
+  cv.style.display = mode === 'pixel' ? 'block' : 'none';
+};
+
+// ---------- Demo beat bawaan (disintesis langsung, tanpa file) ----------
+const BPM = 118, STEP = 60 / BPM / 4;                 // durasi 1/16 not
+const BASS = [36,36,0,36, 0,36,39,0, 41,41,0,41, 0,39,36,0];
+const ARP = [60,63,67,70,72,70,67,63];
+const SHIFT = [0, 0, -4, -2];                         // progresi akor per bar
+let demoTimer = null, nextTime = 0, step = 0;
+const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+
+function startDemo() { nextTime = actx.currentTime + 0.05; demoTimer = setInterval(sched, 25); }
+function stopDemo() { clearInterval(demoTimer); demoTimer = null; }
+function sched() {
+  while (nextTime < actx.currentTime + 0.12) {
+    playStep(step, nextTime);
+    nextTime += STEP;
+    step = (step + 1) % 64;
+  }
+}
+function playStep(s, t) {
+  const i = s % 16, sh = SHIFT[Math.floor(s / 16)];
+  if (i % 4 === 0) kick(t);
+  if (i === 4 || i === 12) noise(t, 0.18, 0.5, 'bandpass', 1800);       // snare
+  if (i % 2 === 0) noise(t, 0.05, i % 4 === 2 ? 0.3 : 0.12, 'highpass', 7000); // hi-hat
+  if (BASS[i]) synth('sawtooth', mtof(BASS[i] + sh), t, 0.35, 0.25, 500);
+  synth('square', mtof(ARP[i % 8] + sh + 12), t, 0.05, 0.12, 3000);      // arpeggio
+}
+function env(g, t, peak, dec) {
+  g.gain.setValueAtTime(peak, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dec);
+}
+function kick(t) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.frequency.setValueAtTime(150, t);
+  o.frequency.exponentialRampToValueAtTime(40, t + 0.15);
+  env(g, t, 1, 0.35);
+  o.connect(g).connect(demoBus);
+  o.start(t); o.stop(t + 0.4);
+}
+function noise(t, dec, peak, type, f) {
+  const s = actx.createBufferSource(), fl = actx.createBiquadFilter(), g = actx.createGain();
+  s.buffer = noiseBuf; fl.type = type; fl.frequency.value = f;
+  env(g, t, peak, dec);
+  s.connect(fl).connect(g).connect(demoBus);
+  s.start(t); s.stop(t + dec + 0.05);
+}
+function synth(type, f, t, peak, dec, cutoff) {
+  const o = actx.createOscillator(), fl = actx.createBiquadFilter(), g = actx.createGain();
+  o.type = type; o.frequency.value = f;
+  fl.type = 'lowpass'; fl.frequency.value = cutoff;
+  env(g, t, peak, dec);
+  o.connect(fl).connect(g).connect(demoBus);
+  o.start(t); o.stop(t + dec + 0.05);
+}
+
+// ---------- 2) Kelompokkan 1024 bin jadi n pita (skala logaritmik) ----------
+function bands(n) {
+  const N = freq.length, out = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(Math.pow(N, i / n));
+    const b = Math.max(a + 1, Math.floor(Math.pow(N, (i + 1) / n)));
+    let s = 0;
+    for (let k = a; k < b; k++) s += freq[k];
+    const v = (s / (b - a)) / 255;
+    out[i] = Math.min(1, v * (1 + 0.6 * i / n)); // sedikit boost frekuensi tinggi
+  }
+  return out;
+}
+
+// ---------- 3) Deteksi beat: energi bass vs rata-rata bergeraknya ----------
+function detectBeat() {
+  let bass = 0;
+  for (let k = 1; k < 10; k++) bass += freq[k];   // kira-kira 20–200 Hz
+  bass /= 9 * 255;
+  bassAvg = bassAvg * 0.95 + bass * 0.05;
+  if (bass > bassAvg * 1.3 && bass > 0.3 && beat < 0.2) beat = 1;
+  beat *= 0.9;
+}
+
+// ---------- 4a) Render ASCII ----------
+function drawAscii(b) {
+  let out = '';
+  for (let r = 0; r < ROWS; r++) {
+    const y = 1 - (r + 0.5) / ROWS;               // 1 = atas, 0 = bawah
+    let line = '';
+    for (let c = 0; c < COLS; c++) {
+      const h = b[c];
+      if (h >= y && h > 0.02) {
+        line += RAMP[Math.min(RAMP.length - 1, 1 + Math.floor(h * (RAMP.length - 1)))];
+      } else {
+        line += (beat > 0.5 && Math.random() < beat * 0.03) ? '.' : ' ';
+      }
+    }
+    out += line + '\n';
+  }
+  if (!playing) out = out.slice(0, -COLS - 1) + '-'.repeat(COLS) + '\n';
+  pre.textContent = out;
+  pre.style.color = beat > 0.5 ? '#fff' : '#7fd';
+}
+
+// ---------- 4b) Render pixel art ----------
+function drawPixel(b) {
+  ctx.fillStyle = `rgb(${10 + beat * 60 | 0},${10 + beat * 20 | 0},${25 + beat * 80 | 0})`;
+  ctx.fillRect(0, 0, PW, PH);
+  for (let c = 0; c < PW; c++) {
+    const h = Math.round(b[c] * (PH - 2));
+    for (let y = 0; y < h; y++) {
+      const t = y / PH;
+      ctx.fillStyle = `hsl(${200 - t * 200},90%,${45 + t * 20}%)`;
+      ctx.fillRect(c, PH - 1 - y, 1, 1);
+    }
+  }
+  ctx.fillStyle = '#fff';                         // gelombang suara di bagian atas
+  for (let x = 0; x < PW; x++) {
+    const v = wave[Math.floor(x * wave.length / PW)];
+    ctx.fillRect(x, Math.floor(v / 255 * 12) + 1, 1, 1);
+  }
+}
+
+// ---------- 5) Loop animasi ~60 fps ----------
+function loop() {
+  if (analyser) {
+    analyser.getByteFrequencyData(freq);
+    analyser.getByteTimeDomainData(wave);
+  }
+  detectBeat();
+  const b = bands(COLS);
+  if (mode === 'ascii') drawAscii(b); else drawPixel(b);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
